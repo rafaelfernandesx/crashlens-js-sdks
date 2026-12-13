@@ -5,6 +5,8 @@ import { initGlobalHandlers } from './integrations';
 import { instrumentHttpBreadcrumbs } from './http-breadcrumbs';
 import { instrumentConsoleBreadcrumbs } from './console-breadcrumbs';
 import { instrumentNavigationBreadcrumbs } from './navigation-breadcrumbs';
+import { LocalStorageQueueStorage } from './storage';
+import { instrumentLifecycleFlush } from './lifecycle';
 
 export interface BrowserInitOptions extends CrashOptions {
   /** Captura window.onerror/unhandledrejection (padrão: true). */
@@ -19,6 +21,11 @@ export interface BrowserInitOptions extends CrashOptions {
   collectBrowserInfo?: boolean;
   /** Rastreia sessões (padrão: true). */
   enableSessionTracking?: boolean;
+  /**
+   * Persiste a fila em localStorage e reenvia no próximo carregamento; também faz flush
+   * (fetch keepalive) em pagehide/visibilitychange e respeita navigator.onLine (padrão: true).
+   */
+  offlinePersistence?: boolean;
 }
 
 export interface BrowserInstance extends CrashLens {
@@ -36,6 +43,14 @@ export function initBrowser(options: BrowserInitOptions): BrowserInstance {
     runtimeVersion: options.runtimeVersion,
     deviceInfo,
     enableSessionTracking: options.enableSessionTracking ?? true,
+    queueStorage:
+      options.queueStorage ??
+      (options.offlinePersistence === false ? undefined : new LocalStorageQueueStorage(options.apiKey)),
+    isOnline:
+      options.isOnline ??
+      (options.offlinePersistence === false
+        ? undefined
+        : () => (typeof navigator === 'undefined' || navigator.onLine !== false)),
   });
 
   const cleanups: Array<() => void> = [];
@@ -50,6 +65,10 @@ export function initBrowser(options: BrowserInitOptions): BrowserInstance {
   }
   if (options.enableNavigationBreadcrumbs !== false) {
     cleanups.push(instrumentNavigationBreadcrumbs(client));
+  }
+
+  if (options.offlinePersistence !== false) {
+    cleanups.push(instrumentLifecycleFlush(client));
   }
 
   void client.init();
@@ -67,5 +86,6 @@ export function initBrowser(options: BrowserInitOptions): BrowserInstance {
   return instance;
 }
 
+export { LocalStorageQueueStorage } from './storage';
 export { CrashLens };
 export type { CrashOptions, CrashLensUser, Breadcrumb, DeviceInfo, Severity, CaptureParams } from '@crashlensorg/core';

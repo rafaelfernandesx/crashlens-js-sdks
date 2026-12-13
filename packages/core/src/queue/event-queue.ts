@@ -1,8 +1,35 @@
-import type { CrashLensEvent } from '../event';
+import { CrashLensEvent } from '../event';
+import type { IngestPayload } from '../types';
 import { isOk, ITransport, TResponse } from '../transport/transport';
 import { byteLength, LIMITS } from '../utils/limits';
 
+/** Evento serializado para persistência (sem apiKey). */
+export type StoredEvent = IngestPayload & { eventId: string };
+
+/**
+ * Persistência opcional da fila. Recebe sempre o instantâneo completo (eventos em voo + fila),
+ * do mais antigo para o mais novo. Implementações não devem lançar; a fila ainda assim ignora erros.
+ */
+export interface QueueStorage {
+  load(): StoredEvent[] | Promise<StoredEvent[]>;
+  save(events: StoredEvent[]): void | Promise<void>;
+}
+
+/** Padrão: nada é persistido (Node/servidor). */
+export const noopQueueStorage: QueueStorage = { load: () => [], save: () => undefined };
+
+/** Eventos persistidos mais velhos que isto são descartados ao carregar (24h). */
+export const DEFAULT_MAX_STORED_AGE_MS = 24 * 60 * 60 * 1000;
+/** Limite de body de fetch com keepalive no browser é 64 KB; deixa folga. */
+export const KEEPALIVE_MAX_BYTES = 60_000;
+
 export interface EventQueueOptions {
+  /** Persistência da fila (padrão: nenhuma). */
+  storage?: QueueStorage;
+  /** Idade máxima (ms) de eventos restaurados do storage. */
+  maxStoredAgeMs?: number;
+  /** ApiKey usada para reconstruir eventos restaurados. */
+  apiKey?: string;
   transport: ITransport;
   maxRetries?: number;
   flushIntervalMs?: number;
@@ -44,6 +71,12 @@ export class EventQueue {
   private backoffUntil = 0;
   private backoffLevel = 0;
   private requeued = false;
+  private sending: PendingEvent[] = [];
+  private restored = false;
+  private restoring?: Promise<void>;
+  private readonly storage?: QueueStorage;
+  private readonly maxStoredAgeMs: number;
+  private readonly apiKey: string;
 
   private readonly transport: ITransport;
   private readonly maxRetries: number;
@@ -67,6 +100,71 @@ export class EventQueue {
     this.onQuotaExceeded = opts.onQuotaExceeded;
     this.onBatchSent = opts.onBatchSent;
     this.beforeEnqueue = opts.beforeEnqueue;
+    this.storage = opts.storage;
+    this.maxStoredAgeMs = opts.maxStoredAgeMs ?? DEFAULT_MAX_STORED_AGE_MS;
+    this.apiKey = opts.apiKey ?? '';
+    if (!this.storage) this.restored = true;
+  }
+
+  /**
+   * Carrega eventos persistidos (descartando os expirados e duplicados por eventId) para o início
+   * da fila. Até terminar, a fila não grava no storage (evita sobrescrever o que ainda não foi lido).
+   */
+  restore(): Promise<void> {
+    if (!this.restoring) this.restoring = this.doRestore();
+    return this.restoring;
+  }
+
+  private async doRestore(): Promise<void> {
+    if (!this.storage) return;
+    try {
+      const stored = await this.storage.load();
+      const seen = new Set([...this.sending, ...this.queue].map((p) => p.event.eventId));
+      const now = Date.now();
+      const items: PendingEvent[] = [];
+      for (const raw of Array.isArray(stored) ? stored : []) {
+        try {
+          if (!raw || typeof raw.eventId !== 'string' || seen.has(raw.eventId)) continue;
+          const ts = Date.parse(raw.timestamp ?? '');
+          if (!Number.isFinite(ts) || now - ts > this.maxStoredAgeMs) continue;
+          const event = CrashLensEvent.fromPayload(raw, this.apiKey);
+          const bytes = byteLength(JSON.stringify(event.toJson()));
+          seen.add(raw.eventId);
+          items.push({ event, attempts: 0, bytes });
+        } catch {
+          // item corrompido: ignora
+        }
+      }
+      if (!this.closed) {
+        this.queue.unshift(...items);
+        this.trim();
+      }
+    } catch {
+      // storage indisponível: segue só em memória
+    } finally {
+      this.restored = true;
+      this.persist();
+    }
+  }
+
+  /** Grava o instantâneo (em voo + fila). Nunca lança. */
+  private persist(): void {
+    if (!this.storage || !this.restored) return;
+    try {
+      const snapshot = [...this.sending, ...this.queue].map((p) => p.event.toJson() as StoredEvent);
+      const r = this.storage.save(snapshot);
+      if (r && typeof (r as Promise<void>).catch === 'function') (r as Promise<void>).catch(() => undefined);
+    } catch {
+      // ignora
+    }
+  }
+
+  /** Esvazia memória e storage (ex.: chave inválida). */
+  purge(): void {
+    this.queue.length = 0;
+    this.sending = [];
+    this.persist();
+    this.dispose();
   }
 
   enqueue(event: CrashLensEvent): void {
@@ -81,6 +179,7 @@ export class EventQueue {
     }
     this.queue.push({ event: processed, attempts: 0, bytes });
     this.trim();
+    this.persist();
   }
 
   /** Descarta os eventos mais antigos além de maxQueueSize. */
@@ -122,7 +221,14 @@ export class EventQueue {
     while (this.queue.length > 0 && !this.paused && !this.closed && Date.now() >= this.backoffUntil) {
       const batch = this.takeBatch();
       this.requeued = false;
-      const sent = await this.processBatch(batch);
+      this.sending = batch; // continua persistido enquanto em voo
+      let sent: PendingEvent[];
+      try {
+        sent = await this.processBatch(batch);
+      } finally {
+        this.sending = [];
+        this.persist();
+      }
       if (sent.length > 0 && this.onBatchSent) this.onBatchSent(sent.map((p) => p.event));
       // itens devolvidos à fila: tenta de novo só no próximo ciclo (evita loop apertado)
       if (this.requeued) break;
@@ -130,16 +236,46 @@ export class EventQueue {
   }
 
   /** Retira da fila um lote limitado por quantidade e por bytes (mínimo 1 evento). */
-  private takeBatch(): PendingEvent[] {
+  private takeBatch(maxBytes = this.maxBatchBytes, strict = false): PendingEvent[] {
     let count = 0;
     let bytes = 0;
     while (count < this.queue.length && count < this.maxBatchSize) {
       const next = this.queue[count].bytes;
-      if (count > 0 && bytes + next > this.maxBatchBytes) break;
+      if ((count > 0 || strict) && bytes + next > maxBytes) break;
       bytes += next;
       count++;
     }
     return this.queue.splice(0, count);
+  }
+
+  /**
+   * Envio de saída (pagehide/visibilitychange hidden): um único lote que cabe no limite de
+   * body do fetch keepalive. O resto permanece na fila e no storage para o próximo carregamento.
+   * Eventos só saem do storage quando a resposta é observada; se a página morrer antes, serão
+   * reenviados no próximo load (o servidor é idempotente por eventId).
+   */
+  async flushKeepalive(maxBytes = KEEPALIVE_MAX_BYTES): Promise<void> {
+    if (this.inFlight || this.paused || this.closed || !this.restored) return;
+    if (this.canSend && !this.canSend()) return;
+    if (Date.now() < this.backoffUntil) return;
+    const batch = this.takeBatch(maxBytes, true);
+    if (batch.length === 0) return;
+    this.requeued = false;
+    this.sending = batch;
+    this.inFlight = (async () => {
+      try {
+        const sent = await this.processBatch(batch);
+        if (sent.length > 0 && this.onBatchSent) this.onBatchSent(sent.map((p) => p.event));
+      } finally {
+        this.sending = [];
+        this.persist();
+      }
+    })();
+    try {
+      await this.inFlight;
+    } finally {
+      this.inFlight = undefined;
+    }
   }
 
   /** Envia o lote e devolve os itens entregues. Itens a repetir voltam à fila uma única vez. */

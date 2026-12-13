@@ -32,6 +32,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@crashlensorg/cli": "0.3.1",
     "@crashlensorg/node": "0.3.1",
     "@crashlensorg/react": "0.3.1"
   },

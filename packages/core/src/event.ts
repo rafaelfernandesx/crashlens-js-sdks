@@ -79,6 +79,11 @@ export class CrashLensEvent {
     this.eventId = opts.eventId ?? uuidv4();
   }
 
+  /** Reconstrói um evento a partir do payload persistido (a apiKey nunca é persistida). */
+  static fromPayload(payload: IngestPayload, apiKey: string): CrashLensEvent {
+    return new CrashLensEvent({ ...payload, apiKey, message: payload.message ?? '' });
+  }
+
   copyWith(overrides: Partial<CrashLensEvent>): CrashLensEvent {
     return new CrashLensEvent({
       apiKey: overrides.apiKey ?? this.apiKey,

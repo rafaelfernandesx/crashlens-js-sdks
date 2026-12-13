@@ -1,9 +1,11 @@
 import { CrashLensEvent } from '../event';
-import { EventQueue } from '../queue/event-queue';
+import { EventQueue, type QueueStorage } from '../queue/event-queue';
 import { Scope, ScopeProvider } from '../scope';
 import { SessionTracker } from '../session';
 import { ITransport } from '../transport/transport';
 import { FetchTransport } from '../transport/fetch-transport';
+import { checkIn as sendCheckIn, withCheckIn as runWithCheckIn, type CheckInOptions, type WithCheckInOptions } from '../checkin';
+import { buildDenySet, scrubBreadcrumbs, scrubContext, scrubObject, scrubUrl } from '../utils/scrub';
 import type { Breadcrumb, CrashLensUser, DeviceInfo, EventHandler, Severity } from '../types';
 
 export interface CrashOptions {
@@ -21,6 +23,13 @@ export interface CrashOptions {
   runtime?: string;
   /** Amostragem 0.0–1.0. */
   sampleRate?: number;
+  /**
+   * Se true, desativa o filtro padrão de dados sensíveis (PII). Padrão: false
+   * (valores de chaves como password, token, authorization, cookie... viram "[Filtered]").
+   */
+  sendDefaultPii?: boolean;
+  /** Chaves adicionais (case-insensitive) a filtrar, além da lista padrão. */
+  denyKeys?: string[];
   /** Callback para modificar/descartar eventos antes do envio. */
   beforeSend?: EventHandler;
   /** Máximo de breadcrumbs retidos. */
@@ -46,6 +55,12 @@ export interface CrashOptions {
    * Padrão: o escopo global do cliente.
    */
   scopeProvider?: ScopeProvider;
+  /** Persistência da fila (padrão: nenhuma; o pacote browser usa localStorage). */
+  queueStorage?: QueueStorage;
+  /** Idade máxima (ms) de eventos restaurados do storage. Padrão: 24h. */
+  maxStoredAgeMs?: number;
+  /** Quando retorna false (ex.: navigator.onLine), a fila não tenta enviar e mantém os eventos. */
+  isOnline?: () => boolean;
 }
 
 export interface CaptureParams {
@@ -89,9 +104,11 @@ export class CrashLens {
   /** Chave validada: só então a fila pode enviar (antes disso apenas armazena). */
   private _validated = false;
   private _validation?: Promise<boolean>;
+  private _restoring?: Promise<void>;
   private _keyValid = true;
   private _paused = false;
   private deviceInfo?: DeviceInfo;
+  private readonly denySet: Set<string>;
 
   constructor(options: CrashOptions) {
     if (!options.apiKey) {
@@ -110,6 +127,7 @@ export class CrashLens {
     };
     this.scope.maxBreadcrumbs = this.opts.maxBreadcrumbs!;
     this.deviceInfo = options.deviceInfo;
+    this.denySet = buildDenySet(options.denyKeys);
 
     // Fila criada já no construtor: eventos capturados antes do init() terminar ficam
     // em buffer e só são enviados depois da validação da chave.
@@ -125,9 +143,21 @@ export class CrashLens {
       maxRetries: this.opts.maxRetries,
       flushIntervalMs: this.opts.flushIntervalMs,
       maxQueueSize: this.opts.maxQueueSize,
-      canSend: () => this._validated,
+      canSend: () => this._validated && this.isOnlineNow(),
+      storage: this.opts.queueStorage,
+      maxStoredAgeMs: this.opts.maxStoredAgeMs,
+      apiKey: this.opts.apiKey,
       onQuotaExceeded: () => this.pause('limite de plano atingido'),
     });
+    this._restoring = this._queue.restore();
+  }
+
+  private isOnlineNow(): boolean {
+    try {
+      return this.opts.isOnline ? this.opts.isOnline() : true;
+    } catch {
+      return true;
+    }
   }
 
   /** Inicializa o SDK: valida a chave, configura fila e inicia a sessão. */
@@ -136,11 +166,13 @@ export class CrashLens {
     this._keyValid = await this._validation;
     if (!this._keyValid) {
       // chave inválida: descarta o que ficou em buffer
-      this._queue?.dispose();
+      await this._restoring;
+      this._queue?.purge();
       this._initialized = true;
       return;
     }
 
+    await this._restoring;
     this._validated = true;
     this._queue!.startAutoFlush();
     void this._queue!.flush();
@@ -263,6 +295,9 @@ export class CrashLens {
     if (this._keyValid === false) return { ok: false, reason: 'invalid-key' };
     if (Math.random() > (this.opts.sampleRate ?? 1)) return { ok: false, reason: 'sampled-out' };
 
+    // Scrubbing de PII roda ANTES do beforeSend (que ainda pode ajustar o resultado).
+    if (!this.opts.sendDefaultPii) event = this.scrubEvent(event);
+
     if (this.opts.beforeSend) {
       try {
         const result = this.opts.beforeSend(event);
@@ -282,6 +317,16 @@ export class CrashLens {
     const id = event.eventId;
     this._queue?.enqueue(event);
     return { ok: Boolean(this._queue), eventId: id };
+  }
+
+  private scrubEvent(event: CrashLensEvent): CrashLensEvent {
+    const d = this.denySet;
+    event.extra = scrubObject(event.extra, d);
+    event.tags = scrubObject(event.tags, d);
+    event.context = scrubContext(event.context, d);
+    event.url = scrubUrl(event.url, d);
+    event.breadcrumbs = scrubBreadcrumbs(event.breadcrumbs, d);
+    return event;
   }
 
   // ── Escopo ──
@@ -366,6 +411,22 @@ export class CrashLens {
     if (!this._validated && this._validation) await this._validation.catch(() => false);
     if (!this._validated) return;
     await this._queue?.flush();
+  }
+
+  /** Envio de saída (pagehide): um lote limitado a ~60 KB via fetch keepalive. */
+  async flushOnExit(): Promise<void> {
+    if (!this._validated) return;
+    await this._queue?.flushKeepalive();
+  }
+
+  /** Ping de cron check-in usando a baseUrl deste cliente. Nunca lança. */
+  checkIn(opts: Omit<CheckInOptions, 'baseUrl'> & { baseUrl?: string }): Promise<boolean> {
+    return sendCheckIn({ baseUrl: this.opts.baseUrl, ...opts });
+  }
+
+  /** Roda `fn` avisando start/ok/fail do heartbeat `token`; relança o erro de `fn`. */
+  withCheckIn<T>(token: string, fn: () => T | Promise<T>, opts: WithCheckInOptions = {}): Promise<T> {
+    return runWithCheckIn(token, fn, { baseUrl: this.opts.baseUrl, ...opts });
   }
 
   async close(): Promise<void> {

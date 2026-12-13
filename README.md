@@ -11,9 +11,10 @@ SDKs oficiais de monitoramento de erros para JavaScript e TypeScript, publicados
 | [`@crashlensorg/browser`](packages/browser) | SDK para browser: `window.onerror`, `unhandledrejection`, fetch/XHR, breadcrumbs e info de dispositivo web | `core` |
 | [`@crashlensorg/react`](packages/react) | Integração com React: `ErrorBoundary`, `withErrorBoundary`, `useErrorHandler` e `CrashLensProvider` | `browser` |
 | [`@crashlensorg/nestjs`](packages/nestjs) | Integração com NestJS: módulo, filtro global de exceções e interceptor HTTP | `node` |
-| [`@crashlensorg/nextjs`](packages/nextjs) | Integração com Next.js: instrumentação server/client, error boundaries e API routes | `node`, `react` |
+| [`@crashlensorg/cli`](packages/cli) | CLI `crashlens` para upload de source maps | — |
+| [`@crashlensorg/nextjs`](packages/nextjs) | Integração com Next.js: instrumentação server/client, error boundaries, API routes e upload de source maps | `node`, `react`, `cli` |
 
-> **Atenção:** os pacotes referenciam as dependências internas com **versões exatas** (ex.: `"@crashlensorg/core": "0.1.0"`). Por isso, a ordem de publicação **importa** — sempre publique as dependências antes dos dependentes.
+> **Atenção:** os pacotes referenciam as dependências internas com **versões exatas** (ex.: `"@crashlensorg/core": "0.3.1"`; versões atuais: todos os pacotes em `0.3.1`). Por isso, a ordem de publicação **importa** — sempre publique as dependências antes dos dependentes.
 
 ---
 
@@ -118,7 +119,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 // instrumentation.ts
 export async function register() {
   const { initNextServer } = await import('@crashlensorg/nextjs/server');
-  initNextServer({ apiKey: process.env.NEXT_PUBLIC_CRASHLENS_API_KEY });
+  initNextServer({ apiKey: process.env.CRASHLENS_API_KEY! });
 }
 ```
 
@@ -153,6 +154,90 @@ export default function GlobalError({ error }: { error: Error & { digest?: strin
 ```
 
 Variáveis de ambiente: `release` ← `CRASHLENS_RELEASE` / `NEXT_PUBLIC_CRASHLENS_RELEASE`; `environment` ← `CRASHLENS_ENVIRONMENT` / `NEXT_PUBLIC_CRASHLENS_ENVIRONMENT`, depois `NODE_ENV`.
+
+### Source maps (stack traces desminificados)
+
+O pacote `@crashlensorg/cli` envia os `.map` ao CrashLens (`POST /symbols`). A `release` deve ser **igual** à enviada pelo SDK nos eventos.
+
+```bash
+npx @crashlensorg/cli sourcemaps upload --release 1.4.2 --dir dist --url-prefix /assets   [--api-key ... | env CRASHLENS_API_KEY] [--base-url ... | env CRASHLENS_BASE_URL] [--delete-after]
+```
+
+O `urlPath` de cada mapa é o caminho relativo ao `--dir` (sem `.map`) com o `--url-prefix` (ex.: `dist/main-abc.js.map` com prefixo `/assets` -> `/assets/main-abc.js`). Envio em lotes (20 arquivos / ~90 MB); código de saída != 0 em falha. A API key nunca é impressa.
+
+**Next.js:** `withCrashLens` faz tudo no `next build` (webpack, cliente, produção): liga `productionBrowserSourceMaps`, usa `hidden-source-map`, envia `.next/static/**/*.map` com urlPath `/_next/static/...` e apaga os `.map` (para não ficarem públicos).
+
+```js
+// next.config.js
+const { withCrashLens } = require('@crashlensorg/nextjs');
+module.exports = withCrashLens({ reactStrictMode: true }, {
+  release: process.env.GITHUB_SHA,          // ou env CRASHLENS_RELEASE / VERCEL_GIT_COMMIT_SHA
+  deleteSourcemapsAfterUpload: true,        // padrão
+});
+```
+
+Sem `CRASHLENS_API_KEY` (ou em dev) o upload é ignorado com um aviso. O Turbopack não executa plugins webpack: nesse caso use um `postbuild`:
+`crashlens sourcemaps upload --dir .next/static --url-prefix /_next/static --release $GITHUB_SHA --delete-after`.
+
+GitHub Actions:
+
+```yaml
+- run: npm run build
+  env:
+    CRASHLENS_API_KEY: ${{ secrets.CRASHLENS_API_KEY }}
+    CRASHLENS_RELEASE: ${{ github.sha }}
+# ou, para apps não-Next:
+- run: npx @crashlensorg/cli sourcemaps upload --release ${{ github.sha }} --dir dist --delete-after
+  env:
+    CRASHLENS_API_KEY: ${{ secrets.CRASHLENS_API_KEY }}
+```
+
+### Privacidade: filtro de dados sensíveis (PII)
+
+Por padrão, o `core` filtra dados sensíveis **antes** do `beforeSend`: valores de chaves como `password`, `passwd`, `secret`, `token`, `access_token`, `refresh_token`, `authorization`, `cookie`, `set-cookie`, `api_key`, `apikey`, `cvv`, `card`, `cpf` e `session` (comparação case-insensitive, em qualquer nível) viram `"[Filtered]"` em `extra`, `tags`, `context` (quando JSON) e `data` dos breadcrumbs. Na query-string de `url` e das URLs em breadcrumbs, os valores dessas chaves também são substituídos.
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| `sendDefaultPii` | `false` | `true` desativa o filtro padrão. |
+| `denyKeys` | `[]` | Chaves extras (case-insensitive) a filtrar, somadas à lista padrão. |
+
+```ts
+initNode({ apiKey: '...', denyKeys: ['ssn', 'x-internal-auth'] });
+```
+
+### Cron check-ins (heartbeat)
+
+Crie um monitor do tipo "Cron / heartbeat" em Uptime no painel e copie o token de ping. O CrashLens abre um incidente (e alerta) se o job não rodar no prazo, falhar ou passar do tempo máximo.
+
+```ts
+import { withCheckIn, checkIn } from '@crashlensorg/node';
+
+// start -> ok (ou fail com a mensagem do erro, que é relançado)
+await withCheckIn(process.env.CRASHLENS_CHECKIN_TOKEN!, async () => {
+  await runBackup();
+});
+
+// ou manualmente
+await checkIn({ token, status: 'start' });
+await checkIn({ token, status: 'fail', output: 'disco cheio' }); // 'ok' é o padrão
+```
+
+Com um cliente iniciado, `client.withCheckIn(token, fn)` e `client.checkIn({ token })` usam a mesma `baseUrl` do SDK. Os pings nunca lançam erro nem afetam o job. Sem SDK: `curl -fsS https://apicrashlens.laziv.com/api/checkins/<token>` (também `/start` e `/fail`).
+
+### Persistência offline (browser)
+
+No browser a fila é gravada em `localStorage` e reenviada no próximo carregamento, então eventos não se perdem ao fechar a aba ou ao ficar offline.
+
+- Chave `crashlens:queue:v1:<hash da apiKey>` (a apiKey nunca é gravada); no máximo ~1 MB, descartando os mais antigos; eventos com mais de 24h são descartados ao carregar; duplicados por `eventId` são ignorados (o servidor também é idempotente por `eventId`). Erros de storage (cota, Safari modo privado) são silenciosos.
+- Em `pagehide` e `visibilitychange` para `hidden`, envia um lote de até ~60 KB com `fetch(..., { keepalive: true })` (o header `x-api-key` é obrigatório, então não usa `sendBeacon`). O que não couber continua persistido.
+- Com `navigator.onLine === false` nada é enviado; ao disparar `online`, faz flush.
+- Os eventos persistidos já passaram pelo filtro de PII.
+
+| Opção | Padrão | Descrição |
+| --- | --- | --- |
+| `offlinePersistence` | `true` (browser) | `false` desativa persistência, flush de saída e checagem de `navigator.onLine`. |
+| `maxStoredAgeMs` | `86400000` | Idade máxima dos eventos restaurados. |
+| `queueStorage` | `localStorage` (browser) / nenhum | Implementação própria de `QueueStorage { load(); save(events) }`. |
 
 ### Agrupamento (fingerprint) e escopo por request
 
@@ -230,7 +315,10 @@ npm publish -w @crashlensorg/react --access public
 # 4. nestjs (depende do node)
 npm publish -w @crashlensorg/nestjs --access public
 
-# 5. nextjs (depende de node + react)
+# 5. cli (sem dependências)
+npm publish -w @crashlensorg/cli
+
+# 6. nextjs (depende de node + react + cli)
 npm publish -w @crashlensorg/nextjs --access public
 ```
 
@@ -240,19 +328,19 @@ npm publish -w @crashlensorg/nextjs --access public
 
 1. **Bump de versão** nos pacotes afetados:
    ```bash
-   # patch (0.1.0 → 0.1.1)
+   # patch (0.3.1 → 0.3.2)
    npm version patch -w @crashlensorg/core
 
-   # minor (0.1.0 → 0.2.0)
+   # minor (0.3.1 → 0.4.0)
    npm version minor -w @crashlensorg/core
 
-   # major (0.1.0 → 1.0.0)
+   # major (0.3.1 → 1.0.0)
    npm version major -w @crashlensorg/core
    ```
 
 2. Se o pacote em questão é uma **dependência interna** (ex.: `core`), **atualize a versão exata** nos `package.json` dos dependentes e faça o bump deles também:
    ```bash
-   # ex.: core subiu para 0.1.1 → atualize node/browser/react... e bumpeie-os
+   # ex.: core subiu para 0.3.2 → atualize node/browser/react... e bumpeie-os
    npm version patch -w @crashlensorg/node -w @crashlensorg/browser
    ```
 
@@ -271,7 +359,7 @@ npm publish -w @crashlensorg/nextjs --access public
 
 ```bash
 # em cada pacote, ajuste a versão e o dist-tag
-npm version 0.2.0-beta.0 -w @crashlensorg/core
+npm version 0.4.0-beta.0 -w @crashlensorg/core
 npm publish -w @crashlensorg/core --tag beta
 ```
 

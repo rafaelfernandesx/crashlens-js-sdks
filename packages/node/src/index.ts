@@ -4,7 +4,8 @@ export { NodeHttpTransport } from './node-transport';
 export { crashlensMiddleware, crashlensErrorHandler, getRequestContext } from './middleware';
 export type { NodeInitOptions } from './runtime';
 export type { CrashRequestInfo, MiddlewareHttpOptions } from './middleware';
-export { CrashLens } from '@crashlensorg/core';
+export { CrashLens, checkIn, withCheckIn } from '@crashlensorg/core';
+export type { CheckInOptions, CheckInStatus } from '@crashlensorg/core';
 export type {
   CrashOptions,
   CrashLensUser,

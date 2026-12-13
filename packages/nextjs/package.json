@@ -1,6 +1,6 @@
 {
   "name": "@crashlensorg/nextjs",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "CrashLens integração com Next.js — instrumentação server/client, error boundaries e API routes",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -23,7 +23,9 @@
       "require": "./dist/browser.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "access": "public"
   },
@@ -32,9 +34,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@crashlensorg/cli": "0.3.1",
-    "@crashlensorg/node": "0.3.1",
-    "@crashlensorg/react": "0.3.1"
+    "@crashlensorg/cli": "0.4.0",
+    "@crashlensorg/node": "0.4.0",
+    "@crashlensorg/react": "0.4.0"
   },
   "peerDependencies": {
     "next": ">=13.0.0",
@@ -52,5 +54,11 @@
     "@types/react": "^18.3.0",
     "react": "^18.3.0"
   },
-  "keywords": ["crashlens", "nextjs", "error-monitoring", "crash-reporting", "sentry-alternative"]
+  "keywords": [
+    "crashlens",
+    "nextjs",
+    "error-monitoring",
+    "crash-reporting",
+    "sentry-alternative"
+  ]
 }

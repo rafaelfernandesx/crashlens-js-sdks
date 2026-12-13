@@ -1,6 +1,6 @@
 {
   "name": "@crashlensorg/cli",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "CrashLens CLI — upload de source maps para desminificar stack traces",
   "license": "MIT",
   "bin": {
@@ -16,7 +16,9 @@
       "require": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "access": "public"
   },
@@ -27,5 +29,11 @@
   "engines": {
     "node": ">=18"
   },
-  "keywords": ["crashlens", "sourcemaps", "cli", "error-monitoring", "sentry-alternative"]
+  "keywords": [
+    "crashlens",
+    "sourcemaps",
+    "cli",
+    "error-monitoring",
+    "sentry-alternative"
+  ]
 }

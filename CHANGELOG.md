@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-13)
 
 - `@crashlensorg/core` e `@crashlensorg/node`: cron check-ins (heartbeat). Novos `checkIn({ token, status: 'start'|'ok'|'fail', output? })` e `withCheckIn(token, fn)` (start -> ok/fail, relança o erro) e os métodos `client.checkIn` / `client.withCheckIn`, que usam a baseUrl do SDK. Nunca lançam erro por falha de rede; saída de `fail` truncada em 10 KB.
 - Novo pacote `@crashlensorg/cli` (bin `crashlens`): `crashlens sourcemaps upload --release --dir [--url-prefix] [--api-key] [--base-url] [--delete-after]`; também exporta `uploadSourcemaps()` como biblioteca.

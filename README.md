@@ -14,7 +14,7 @@ SDKs oficiais de monitoramento de erros para JavaScript e TypeScript, publicados
 | [`@crashlensorg/cli`](packages/cli) | CLI `crashlens` para upload de source maps | — |
 | [`@crashlensorg/nextjs`](packages/nextjs) | Integração com Next.js: instrumentação server/client, error boundaries, API routes e upload de source maps | `node`, `react`, `cli` |
 
-> **Atenção:** os pacotes referenciam as dependências internas com **versões exatas** (ex.: `"@crashlensorg/core": "0.3.1"`; versões atuais: todos os pacotes em `0.3.1`). Por isso, a ordem de publicação **importa** — sempre publique as dependências antes dos dependentes.
+> **Atenção:** os pacotes referenciam as dependências internas com **versões exatas** (ex.: `"@crashlensorg/core": "0.3.1"`; versões atuais: todos os pacotes em `0.4.0`). Por isso, a ordem de publicação **importa** — sempre publique as dependências antes dos dependentes.
 
 ---
 

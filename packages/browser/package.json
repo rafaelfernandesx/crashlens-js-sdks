@@ -1,6 +1,6 @@
 {
   "name": "@crashlensorg/browser",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "CrashLens SDK para o browser — window.onerror, unhandledrejection, fetch/XHR, breadcrumbs e info de dispositivo web",
   "license": "MIT",
   "main": "./dist/index.js",
@@ -13,7 +13,9 @@
       "require": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "access": "public"
   },
@@ -22,7 +24,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@crashlensorg/core": "0.3.1"
+    "@crashlensorg/core": "0.4.0"
   },
-  "keywords": ["crashlens", "browser", "react", "javascript", "error-monitoring", "sentry-alternative"]
+  "keywords": [
+    "crashlens",
+    "browser",
+    "react",
+    "javascript",
+    "error-monitoring",
+    "sentry-alternative"
+  ]
 }

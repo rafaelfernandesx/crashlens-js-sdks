@@ -4,7 +4,7 @@
   "description": "CrashLens CLI — upload de source maps para desminificar stack traces",
   "license": "MIT",
   "bin": {
-    "crashlens": "./dist/cli.js"
+    "crashlens": "dist/cli.js"
   },
   "main": "./dist/index.js",
   "module": "./dist/index.mjs",
